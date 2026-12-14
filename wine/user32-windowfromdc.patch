@@ -1,0 +1,42 @@
+diff -ru a/dlls/user32/user32.spec b/dlls/user32/user32.spec
+--- a/dlls/user32/user32.spec
++++ b/dlls/user32/user32.spec
+@@ -1218,7 +1218,7 @@
+ @ stdcall WaitMessage() NtUserWaitMessage
+ @ stdcall WinHelpA(long str long long)
+ @ stdcall WinHelpW(long wstr long long)
+-@ stdcall WindowFromDC(long) NtUserWindowFromDC
++@ stdcall WindowFromDC(long)
+ @ stdcall WindowFromPhysicalPoint(int64)
+ @ stdcall WindowFromPoint(int64)
+ # @ stub _UserTestTokenForInteractive
+diff -ru a/dlls/user32/win.c b/dlls/user32/win.c
+--- a/dlls/user32/win.c
++++ b/dlls/user32/win.c
+@@ -555,6 +555,26 @@
+ }
+ 
+ 
++/**********************************************************************
++ *		WindowFromDC (USER32.@)
++ *
++ * With WINE_HIDE_DESKTOP_DC_WINDOW set, the desktop window is not reported
++ * for screen DCs. ANGLE's WGL backend (Chromium/CEF) otherwise sees a window
++ * owned by another process (explorer.exe) and requires WGL_NV_DX_interop2,
++ * which Wine does not implement.
++ */
++HWND WINAPI WindowFromDC( HDC hdc )
++{
++    static int hide_desktop = -1;
++    HWND hwnd = NtUserWindowFromDC( hdc );
++
++    if (hide_desktop == -1)
++        hide_desktop = GetEnvironmentVariableW( L"WINE_HIDE_DESKTOP_DC_WINDOW", NULL, 0 ) > 0;
++    if (hide_desktop && hwnd && hwnd == NtUserGetDesktopWindow()) return 0;
++    return hwnd;
++}
++
++
+ /***********************************************************************
+  *		IsWindowEnabled (USER32.@)
+  */

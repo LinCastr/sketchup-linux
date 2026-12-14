@@ -1,0 +1,127 @@
+--- a/dlls/ntdll/unix/file.c	2026-12-14 17:08:56.762387709 -0300
++++ b/dlls/ntdll/unix/file.c	2026-12-14 17:09:04.283450321 -0300
+@@ -2087,6 +2087,87 @@
+     return -1;
+ }
+ 
++/* Optional per-process cache of mountmgr replies (WINE_MOUNTMGR_CACHE set).
++ * Each query costs several server round trips and an ioctl served by another
++ * process (~200 us); GetFileInformationByHandle asks for the volume serial on
++ * every call. Replies are reused for 2 s and dropped when a label is set. */
++#define MOUNTMGR_CACHE_SIZE 8
++#define MOUNTMGR_CACHE_DATA 512
++#define MOUNTMGR_CACHE_TTL_NS 2000000000ULL
++struct mountmgr_cache_entry
++{
++    ULONGLONG time;
++    ULONG size;
++    char letter;
++    ULONGLONG unix_dev;
++    ULONGLONG data[MOUNTMGR_CACHE_DATA / sizeof(ULONGLONG)];
++};
++static struct mountmgr_cache_entry mountmgr_cache[MOUNTMGR_CACHE_SIZE];
++static unsigned int mountmgr_cache_next;
++static pthread_mutex_t mountmgr_cache_mutex = PTHREAD_MUTEX_INITIALIZER;
++
++static BOOL mountmgr_cache_enabled(void)
++{
++    static int enabled = -1;
++    if (enabled == -1) enabled = getenv( "WINE_MOUNTMGR_CACHE" ) != NULL;
++    return enabled;
++}
++
++static ULONGLONG mountmgr_cache_now(void)
++{
++    struct timespec ts;
++    clock_gettime( CLOCK_MONOTONIC, &ts );
++    return (ULONGLONG)ts.tv_sec * 1000000000ULL + ts.tv_nsec;
++}
++
++static BOOL mountmgr_cache_get( char letter, ULONGLONG unix_dev, void *out, ULONG size )
++{
++    ULONGLONG now = mountmgr_cache_now();
++    BOOL found = FALSE;
++    unsigned int i;
++
++    mutex_lock( &mountmgr_cache_mutex );
++    for (i = 0; i < MOUNTMGR_CACHE_SIZE; i++)
++    {
++        struct mountmgr_cache_entry *entry = &mountmgr_cache[i];
++        if (!entry->time || entry->letter != letter || entry->unix_dev != unix_dev) continue;
++        if (now - entry->time <= MOUNTMGR_CACHE_TTL_NS && entry->size >= size)
++        {
++            memcpy( out, entry->data, size );
++            found = TRUE;
++        }
++        break;
++    }
++    mutex_unlock( &mountmgr_cache_mutex );
++    return found;
++}
++
++static void mountmgr_cache_put( char letter, ULONGLONG unix_dev, const void *data, ULONG size )
++{
++    struct mountmgr_cache_entry *entry = NULL;
++    unsigned int i;
++
++    if (size > MOUNTMGR_CACHE_DATA) return;
++    mutex_lock( &mountmgr_cache_mutex );
++    for (i = 0; i < MOUNTMGR_CACHE_SIZE; i++)
++        if (mountmgr_cache[i].time && mountmgr_cache[i].letter == letter && mountmgr_cache[i].unix_dev == unix_dev)
++            entry = &mountmgr_cache[i];
++    if (!entry) entry = &mountmgr_cache[mountmgr_cache_next++ % MOUNTMGR_CACHE_SIZE];
++    entry->letter = letter;
++    entry->unix_dev = unix_dev;
++    entry->size = size;
++    memcpy( entry->data, data, size );
++    entry->time = mountmgr_cache_now();
++    mutex_unlock( &mountmgr_cache_mutex );
++}
++
++static void mountmgr_cache_flush(void)
++{
++    mutex_lock( &mountmgr_cache_mutex );
++    memset( mountmgr_cache, 0, sizeof(mountmgr_cache) );
++    mutex_unlock( &mountmgr_cache_mutex );
++}
++
+ static NTSTATUS get_mountmgr_fs_info( HANDLE handle, int fd, struct mountmgr_unix_drive *drive, ULONG size )
+ {
+     OBJECT_ATTRIBUTES attr;
+@@ -2095,6 +2176,8 @@
+     HANDLE mountmgr;
+     unsigned int status;
+     int letter = -1;
++    char key_letter;
++    ULONGLONG key_dev;
+ 
+     if (!server_get_unix_name( handle, &unix_name ))
+     {
+@@ -2112,6 +2195,11 @@
+     else
+         drive->letter = 'a' + letter;
+ 
++    key_letter = drive->letter;
++    key_dev = drive->unix_dev;
++    if (mountmgr_cache_enabled() && mountmgr_cache_get( key_letter, key_dev, drive, size ))
++        return STATUS_SUCCESS;
++
+     init_unicode_string( &string, MOUNTMGR_DEVICE_NAME );
+     InitializeObjectAttributes( &attr, &string, 0, NULL, NULL );
+     status = server_open_file_object( &mountmgr, GENERIC_READ | SYNCHRONIZE, &attr,
+@@ -2122,6 +2210,7 @@
+     NtClose( mountmgr );
+     if (status == STATUS_BUFFER_OVERFLOW) status = STATUS_SUCCESS;
+     else if (status) WARN("failed to retrieve filesystem type from mountmgr, status %#x\n", status);
++    if (!status && mountmgr_cache_enabled()) mountmgr_cache_put( key_letter, key_dev, drive, size );
+     return status;
+ }
+ 
+@@ -7545,6 +7634,7 @@
+     {
+     case FileFsLabelInformation:
+         status = set_volume_label( handle, info );
++        if (mountmgr_cache_enabled()) mountmgr_cache_flush();
+         break;
+ 
+     default:

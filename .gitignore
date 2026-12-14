@@ -1,2 +1,9 @@
 __pycache__/
 *.pyc
+SketchUp-*.exe
+
+# Local agent notes (personal paths and account details)
+.serena/
+AGENTS.md
+PROJETO.md
+RESUMO.md

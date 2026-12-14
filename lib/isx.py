@@ -36,30 +36,39 @@ def decode(buf, key, tabs, offset, block_reset):
 
 
 def entries(f):
+    total = os.fstat(f.fileno()).st_size
     head = f.read(1 << 24)
     pos = head.find(b'ISSetupStream\x00')
     while pos >= 0:  # first hit can be a string inside the stub; the real header has type 4
-        nfiles, typ = struct.unpack_from('<HI', head, pos + 14)
-        if typ == 4 and 0 < nfiles < 10000:
-            break
+        if pos + 46 <= len(head):
+            nfiles, typ = struct.unpack_from('<HI', head, pos + 14)
+            if typ == 4 and 0 < nfiles < 10000:
+                break
         pos = head.find(b'ISSetupStream\x00', pos + 1)
     if pos < 0:
         sys.exit('isx: ISSetupStream (type 4) header not found; unsupported installer')
     off = pos + 46
     for _ in range(nfiles):
+        if off + 48 > total:
+            raise ValueError('truncated entry header')
         f.seek(off)
         name_len, flags, _unused, size = struct.unpack('<IIHI', f.read(14))
+        data_off = off + 48 + name_len
+        if not 0 < name_len <= 65534 or name_len % 2 or data_off + size > total:
+            raise ValueError('invalid or truncated entry')
         f.seek(off + 48)
         name = f.read(name_len).decode('utf-16-le')
-        data_off = off + 48 + name_len
         yield name, flags, size, data_off
         off = data_off + size
 
 
 def extract(f, name, flags, size, data_off, outdir):
+    parts = name.split('\\')
+    if any(part in ('', '.', '..') or any(char in part for char in '/:\0') for part in parts):
+        raise ValueError(f'invalid entry name: {name!r}')
     key = key_for(name)
     tabs = tables(key)
-    out = os.path.join(outdir, *name.split('\\'))
+    out = os.path.join(outdir, *parts)
     os.makedirs(os.path.dirname(out) or '.', exist_ok=True)
     z = zlib.decompressobj()
     f.seek(data_off)
@@ -67,10 +76,14 @@ def extract(f, name, flags, size, data_off, outdir):
     with open(out, 'wb') as o:
         while done < size:
             buf = f.read(min(CHUNK, size - done))
+            if not buf:
+                raise ValueError(f'truncated data: {name!r}')
             if flags & 6:
                 buf = decode(buf, key, tabs, done, bool(flags & 4))
             o.write(z.decompress(buf))
             done += len(buf)
+        if not z.eof or z.unused_data:
+            raise ValueError(f'invalid compressed data: {name!r}')
         o.write(z.flush())
 
 
@@ -83,7 +96,7 @@ def _selftest():
     assert decode(enc2, key, tables(key), 0, False) == plain
 
 
-if __name__ == '__main__':
+def main():
     _selftest()
     if len(sys.argv) < 3:
         sys.exit(__doc__)
@@ -100,3 +113,10 @@ if __name__ == '__main__':
                 continue
             extract(f, name, flags, size, off, outdir)
             print(name, flush=True)
+
+
+if __name__ == '__main__':
+    try:
+        main()
+    except (OSError, ValueError, zlib.error) as exc:
+        sys.exit(f'isx: {exc}')

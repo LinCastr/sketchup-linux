@@ -9,6 +9,8 @@ does not support SketchUp on Linux.
 > CachyOS with Wine 11.23). The 2024, 2025 and 2026 options can install those versions, but
 > modeling in them has not been verified, and 2026.2 closes when a model opens.
 
+![SketchUp 2027 with the experimental dark mode on Hyprland](docs/screenshot.png)
+
 ## Install
 
 1. Download the SketchUp 2027 Windows installer from

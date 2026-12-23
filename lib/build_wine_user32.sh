@@ -11,6 +11,7 @@
 #   - bin/wine
 #   - lib/wine/x86_64-unix/{ntdll.so,wine,wine-preloader}
 #   - lib/wine/x86_64-windows/user32.dll  (patched build for the exact Wine version)
+#   - lib/wine/x86_64-windows/kernelbase.dll (optional SketchUp CEF software fallback)
 #   - lib/wine/x86_64-unix/ntdll.so       (patched build; system copy on Staging/forks)
 #
 # Run this script again against "$PREFIX/.sketchup-linux/wine" after upgrading Wine.
@@ -19,6 +20,8 @@ set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PATCH_FILE="$HERE/../wine/user32-windowfromdc.patch"
 NTDLL_PATCH="$HERE/../wine/ntdll-mountmgr-cache.patch"
+CEF_PATCH="$HERE/../wine/kernelbase-sketchup-cef.patch"
+STAT_PATCH="$HERE/../wine/kernelbase-file-stat.patch"
 
 TARGET=""
 FROM_DLL=""
@@ -70,9 +73,19 @@ fi
 
 CACHED_DLL="$CACHE_DIR/wine-$WINE_NUM/user32.dll"
 CACHED_NTDLL="$CACHE_DIR/wine-$WINE_NUM/ntdll.so"
+CACHED_KERNELBASE="$CACHE_DIR/wine-$WINE_NUM/kernelbase.dll"
 # A rebuilt ntdll.so must match the rest of the installed Wine, so only plain upstream releases.
 NTDLL_OK=0
 [ "$WINE_VER_STR" = "wine-$WINE_NUM" ] && [ -f "$NTDLL_PATCH" ] && command -v gcc >/dev/null && NTDLL_OK=1
+
+# This fast path depends on Wine's FileStatInformation implementation.
+STAT_OK=0
+[ "$WINE_VER_STR" = wine-11.23 ] && [ -f "$STAT_PATCH" ] && STAT_OK=1
+
+kernelbase_current() {
+    [ -f "$CACHED_KERNELBASE" ] && cmp -s "$CEF_PATCH" "$CACHED_KERNELBASE.patch" &&
+        { [ "$STAT_OK" = 0 ] || cmp -s "$STAT_PATCH" "$CACHED_KERNELBASE.stat.patch"; }
+}
 
 build_user32() {
     local out_dll="$1"
@@ -111,7 +124,18 @@ build_user32() {
     say "Applying user32 WindowFromDC patch"
     patch -d "$src_dir" -p1 --forward < "$PATCH_FILE" >/dev/null ||
         die "user32-windowfromdc.patch failed to apply cleanly to Wine $WINE_NUM"
-    local ntdll_patched=0
+    local ntdll_patched=0 cef_patched=0
+    if [ "$WINE_VER_STR" = "wine-$WINE_NUM" ] && [ -f "$CEF_PATCH" ]; then
+        if patch -d "$src_dir" -p1 --forward < "$CEF_PATCH" >/dev/null; then
+            cef_patched=1
+            if [ "$STAT_OK" = 1 ]; then
+                patch -d "$src_dir" -p1 --forward < "$STAT_PATCH" >/dev/null ||
+                    die "kernelbase-file-stat.patch failed to apply to Wine $WINE_NUM"
+            fi
+        else
+            warn "CEF software fallback patch unavailable for Wine $WINE_NUM"
+        fi
+    fi
     if [ "$NTDLL_OK" = 1 ]; then
         if patch -d "$src_dir" -p1 --forward < "$NTDLL_PATCH" >/dev/null; then
             ntdll_patched=1
@@ -150,11 +174,26 @@ build_user32() {
     mkdir -p "$(dirname -- "$out_dll")"
     cp -f -- "$built" "$out_dll"
 
+    if [ "$cef_patched" = 1 ]; then
+        say "Building kernelbase.dll for the SketchUp web helper"
+        if make -C "$bdir" -j"$jobs" dlls/kernelbase/x86_64-windows/kernelbase.dll >/dev/null 2>&1; then
+            cp -- "$bdir/dlls/kernelbase/x86_64-windows/kernelbase.dll" "$CACHED_KERNELBASE"
+            cp -- "$CEF_PATCH" "$CACHED_KERNELBASE.patch"
+            if [ "$STAT_OK" = 1 ]; then
+                cp -- "$STAT_PATCH" "$CACHED_KERNELBASE.stat.patch"
+            else
+                rm -f -- "$CACHED_KERNELBASE.stat.patch"
+            fi
+        else
+            warn "could not build kernelbase.dll; keeping system Wine's CEF behavior"
+        fi
+    fi
+
     if [ "$ntdll_patched" = 1 ]; then
         say "Building x86_64-unix/ntdll.so with the mountmgr cache"
         if make -C "$bdir" -j"$jobs" dlls/ntdll/ntdll.so >/dev/null 2>&1 &&
             strip -o "$CACHED_NTDLL" "$bdir/dlls/ntdll/ntdll.so" 2>/dev/null; then
-            :
+            cp -- "$NTDLL_PATCH" "$CACHED_NTDLL.patch"
         else
             rm -f -- "$CACHED_NTDLL"
             warn "could not build patched ntdll.so; keeping system ntdll.so"
@@ -166,7 +205,10 @@ DLL_SRC=""
 if [ -n "$FROM_DLL" ]; then
     [ -f "$FROM_DLL" ] || die "DLL not found: $FROM_DLL"
     DLL_SRC="$FROM_DLL"
-elif [ -f "$CACHED_DLL" ] && { [ "$NTDLL_OK" = 0 ] || [ -f "$CACHED_NTDLL" ]; }; then
+elif [ -f "$CACHED_DLL" ] && { [ "$NTDLL_OK" = 0 ] ||
+     { [ -f "$CACHED_NTDLL" ] && cmp -s "$NTDLL_PATCH" "$CACHED_NTDLL.patch"; }; } &&
+     { [ "$WINE_VER_STR" != "wine-$WINE_NUM" ] || [ ! -f "$CEF_PATCH" ] ||
+       kernelbase_current; }; then
     say "Using cached patched user32.dll for $WINE_VER_STR"
     DLL_SRC="$CACHED_DLL"
 else
@@ -203,9 +245,14 @@ for entry in "$SYS_WINE_LIB/x86_64-windows"/*; do
 done
 rm -f -- "$TARGET/lib/wine/x86_64-windows/user32.dll"
 cp -f -- "$DLL_SRC" "$TARGET/lib/wine/x86_64-windows/user32.dll"
+if [ -z "$FROM_DLL" ] && [ "$WINE_VER_STR" = "wine-$WINE_NUM" ] &&
+   kernelbase_current; then
+    cp --remove-destination -- "$CACHED_KERNELBASE" "$TARGET/lib/wine/x86_64-windows/kernelbase.dll"
+    cp -- "$CEF_PATCH" "$TARGET/kernelbase-sketchup-cef.patch"
+fi
 
 # Patched ntdll.so only if it exports exactly what the system one does.
-if [ "$NTDLL_OK" = 1 ] && [ -f "$CACHED_NTDLL" ]; then
+if [ "$NTDLL_OK" = 1 ] && [ -f "$CACHED_NTDLL" ] && cmp -s "$NTDLL_PATCH" "$CACHED_NTDLL.patch"; then
     syms() { nm -D --defined-only "$1" 2>/dev/null | awk '{print $NF}' | sort; }
     if command -v nm >/dev/null && [ "$(syms "$CACHED_NTDLL")" = "$(syms "$SYS_WINE_LIB/x86_64-unix/ntdll.so")" ]; then
         cp -f -- "$CACHED_NTDLL" "$TARGET/lib/wine/x86_64-unix/ntdll.so"

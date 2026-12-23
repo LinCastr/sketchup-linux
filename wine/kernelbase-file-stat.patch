@@ -1,0 +1,36 @@
+--- a/dlls/kernelbase/file.c
++++ b/dlls/kernelbase/file.c
+@@ -3136,12 +3136,30 @@
+ {
+     FILE_FS_VOLUME_INFORMATION volume_info;
+     FILE_ALL_INFORMATION all_info;
++    FILE_STAT_INFORMATION stat;
+     IO_STATUS_BLOCK io;
+     NTSTATUS status;
+
+-    status = NtQueryInformationFile( file, &io, &all_info, sizeof(all_info), FileAllInformation );
+-    if (status == STATUS_BUFFER_OVERFLOW) status = STATUS_SUCCESS;
+-    if (!set_ntstatus( status )) return FALSE;
++    /* FileAllInformation asks wineserver for the name and file position.
++     * FileStatInformation already supplies every field needed here for
++     * regular files and directories. Keep the full query for other handles. */
++    status = NtQueryInformationFile( file, &io, &stat, sizeof(stat), FileStatInformation );
++    if (!status)
++    {
++        all_info.BasicInformation.FileAttributes = stat.FileAttributes;
++        all_info.BasicInformation.CreationTime = stat.CreationTime;
++        all_info.BasicInformation.LastAccessTime = stat.LastAccessTime;
++        all_info.BasicInformation.LastWriteTime = stat.LastWriteTime;
++        all_info.StandardInformation.EndOfFile = stat.EndOfFile;
++        all_info.StandardInformation.NumberOfLinks = stat.NumberOfLinks;
++        all_info.InternalInformation.IndexNumber = stat.FileId;
++    }
++    else
++    {
++        status = NtQueryInformationFile( file, &io, &all_info, sizeof(all_info), FileAllInformation );
++        if (status == STATUS_BUFFER_OVERFLOW) status = STATUS_SUCCESS;
++        if (!set_ntstatus( status )) return FALSE;
++    }
+
+     info->dwFileAttributes                = all_info.BasicInformation.FileAttributes;
+     info->ftCreationTime.dwHighDateTime   = all_info.BasicInformation.CreationTime.u.HighPart;

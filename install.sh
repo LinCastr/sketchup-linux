@@ -1,19 +1,23 @@
 #!/usr/bin/env bash
-# sketchup-linux: install SketchUp 2026 or newer (SketchUp + LayOut) on Linux with Wine,
+# sketchup-linux: install SketchUp 2027 or newer (SketchUp + LayOut) on Linux with Wine,
 # straight from the official Windows installer the user downloaded from Trimble.
 #
 #   ./install.sh SketchUp-YYYY-x-xxx-xx.exe [options]
 #   ./install.sh --uninstall
 #
 # Options:
+#   --add-version   add 2024, 2025 or 2026 to an idle 2027 prefix (requires --prefix).
 #   --lang CODE     extra UI language pack (pt-br, de, es, fr, it, ja, ko, pl, ru, sv,
 #                   zh-cn, zh-tw, cs). Default: taken from $LANG; "none" skips it.
 #   --studio        also install the Studio add-ons (Scan Essentials, Revit Importer).
 #   --prefix DIR    New Wine prefix (default: ~/.local/share/sketchupYYYY).
+#   --no-dx12       do not look for or download vkd3d-proton (2027).
 #   --no-dxvk       keep Wine's own D3D (wined3d) instead of DXVK.
+#   --vkd3d DIR     use DXVK and vkd3d-proton from a local Proton files/lib/wine directory.
 #   --msftedit PATH use a local 64-bit Windows msftedit.dll for LayOut (skips download).
 #   --no-layout-fix skip installing native 64-bit msftedit.dll for LayOut.
 #   --no-cef-patch  skip building the private Wine overlay (CEF user32.dll, ntdll.so file-stat cache).
+#   --no-dark-mode  skip the bundled 2027 dark theme and its startup settings.
 #   --keep-build    keep this run's extracted files and print their location.
 #   --uninstall     remove a prefix created by this script and its own shortcuts.
 #
@@ -34,8 +38,10 @@ MIME_DIR="$DATA_HOME/mime"
 BUILD_ROOT="${SU_BUILD_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}/sketchup-linux-build}"
 CACHE_DIR="${SU_CACHE_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}/sketchup-linux}"
 
+ADD=0
 EXE="" LANG_PACK="auto" STUDIO=0 DXVK=1 KEEP_BUILD=0 UNINSTALL=0
 MSFTEDIT_PATH="" LAYOUT_FIX=1 CEF_PATCH=1
+VKD3D_ROOT="" DARK_MODE=1 DX12=1
 
 say()  { printf '\033[1;34m==>\033[0m %s\n' "$*"; }
 warn() { printf '\033[1;33mwarning:\033[0m %s\n' "$*" >&2; }
@@ -44,15 +50,19 @@ die()  { printf '\033[1;31merror:\033[0m %s\n' "$*" >&2; exit 1; }
 while [ $# -gt 0 ]; do
     case "$1" in
         --lang) [[ ${2:-} && $2 != -* ]] || die "--lang needs a value"; LANG_PACK="$2"; shift ;;
+        --add-version) ADD=1 ;;
         --studio) STUDIO=1 ;;
         --prefix) [[ ${2:-} && $2 != -* ]] || die "--prefix needs a value"; PREFIX="$2"; shift ;;
         --no-dxvk) DXVK=0 ;;
+        --vkd3d) [[ ${2:-} && $2 != -* ]] || die "--vkd3d needs a directory"; VKD3D_ROOT="$2"; shift ;;
         --msftedit) [[ ${2:-} && $2 != -* ]] || die "--msftedit needs a file path"; MSFTEDIT_PATH="$2"; shift ;;
         --no-layout-fix) LAYOUT_FIX=0 ;;
         --no-cef-patch) CEF_PATCH=0 ;;
+        --no-dark-mode) DARK_MODE=0 ;;
+        --no-dx12) DX12=0 ;;
         --keep-build) KEEP_BUILD=1 ;;
         --uninstall) UNINSTALL=1 ;;
-        -h|--help) sed -n '2,19p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+        -h|--help) sed -n '2,22p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
         -*) die "unknown option: $1" ;;
         *) [ -z "$EXE" ] || die "pass only one installer"; EXE="$1" ;;
     esac
@@ -68,8 +78,13 @@ fi
 if [ -z "$VERSION" ] && [ -n "$PREFIX" ] && [ -f "$PREFIX/.sketchup-linux/version" ]; then
     VERSION="$(cat -- "$PREFIX/.sketchup-linux/version")"
 fi
-VERSION="${VERSION:-2026}"
+# Prefixes made before the version record existed are 2026.
+if [ -z "$VERSION" ] && [ -n "$PREFIX" ] && [ -f "$PREFIX/.sketchup-linux/owner" ]; then VERSION=2026; fi
+VERSION="${VERSION:-2027}"
 [[ $VERSION =~ ^20[0-9][0-9]$ ]] || die "invalid SketchUp version: $VERSION (set SU_VERSION=YYYY)"
+if (( ADD )); then
+    [[ $PREFIX && $VERSION =~ ^202[456]$ && $UNINSTALL == 0 ]] || die "--add-version requires a 2024–2026 installer and explicit 2027 prefix"
+fi
 PREFIX="${PREFIX:-$DATA_HOME/sketchup$VERSION}"
 APPDIR="C:\\Program Files\\SketchUp\\SketchUp $VERSION"
 APPDIR_UNIX="drive_c/Program Files/SketchUp/SketchUp $VERSION"
@@ -120,6 +135,7 @@ if [ "$UNINSTALL" = 1 ]; then
     [ "${#locations[@]}" = 3 ] || die "invalid integration record in $STATE"
     BIN_DIR="${locations[0]}" APPS_DIR="${locations[1]}" MIME_DIR="${locations[2]}"
     integration_paths
+    [[ ! -d $STATE/versions ]] || die "Shared prefix: restore its backup instead of removing a single version"
     say "Removing SketchUp $VERSION (prefix: $PREFIX)"
     if command -v wineserver >/dev/null; then
         wineserver -k 2>/dev/null || true
@@ -141,6 +157,21 @@ fi
 [ -n "$EXE" ] || die "usage: $0 SketchUp-YYYY-*.exe [options]  (see --help)"
 [ -f "$EXE" ] || die "installer not found: $EXE"
 EXE="$(realpath -- "$EXE")"
+# The 2027 graphics engine needs DX12: use a local Proton, else download pinned releases.
+if [[ -z $VKD3D_ROOT && $VERSION == 2027 && $DXVK == 1 && $DX12 == 1 ]] && (( ! ADD )); then
+    source "$LIB/fetch_graphics.sh"
+    say "Looking for DXVK and vkd3d-proton"
+    VKD3D_ROOT="$(find_graphics)" || { VKD3D_ROOT=""; warn "DXVK/vkd3d-proton unavailable; SketchUp keeps the classic engine"; }
+fi
+if [ -n "$VKD3D_ROOT" ]; then
+    [ "$DXVK" = 1 ] || die "--vkd3d requires DXVK"
+    VKD3D_ROOT="$(realpath -- "$VKD3D_ROOT")"
+    SU_DXVK_DIR="$VKD3D_ROOT/dxvk"
+    for dll in "$SU_DXVK_DIR"/x86_64-windows/{d3d9,d3d10core,d3d11,dxgi}.dll \
+               "$VKD3D_ROOT"/vkd3d-proton/x86_64-windows/{d3d12,d3d12core}.dll; do
+        [ -f "$dll" ] || die "missing Proton library: $dll"
+    done
+fi
 for c in wine wineserver python3 cabextract flock; do
     command -v "$c" >/dev/null || die "missing dependency: $c"
 done
@@ -148,7 +179,30 @@ wine_version="$(wine --version)"
 if [[ $wine_version =~ ^wine-([0-9]+) ]] && (( BASH_REMATCH[1] < 9 )); then
     warn "Wine 9 or newer is recommended (found $wine_version)"
 fi
-[[ ! -e $PREFIX && ! -L $PREFIX ]] || die "prefix already exists; choose a new directory: $PREFIX"
+if (( ADD )); then
+    [[ ! -L $STATE && ! -L $STATE/versions && $(cat "$STATE/owner") == "$PREFIX" &&
+       $(cat "$STATE/version") == 2027 && -f "$PREFIX/drive_c/Program Files/SketchUp/SketchUp 2027/SketchUp/SketchUp.exe" ]] ||
+        die "Expected a managed 2027 prefix"
+    lock_prefix
+    [[ $DXVK == 1 ]] || die "Side-by-side versions require DX12"
+    for dll in d3d12 d3d12core dxgi d3d11; do
+        [[ -f "$PREFIX/drive_c/Program Files/SketchUp/SketchUp 2027/SketchUp/$dll.dll" ]] ||
+            die "Install the 2027 DX12 profile with --vkd3d first"
+    done
+    [[ ! -e "$PREFIX/$APPDIR_UNIX" && ! -e "$STATE/versions/$VERSION" ]] || die "Version already present"
+    [[ ! -e "$PREFIX/drive_c/sketchup-linux-msi.log" ]] || die "Move the previous MSI log first"
+    timeout 2 wineserver -w || die "Close Wine before adding a version"
+    mapfile -t locations < "$STATE/locations"
+    BIN_DIR=${locations[0]}
+    APPS_DIR=${locations[1]}
+    MIME_DIR=${locations[2]}
+    CEF_PATCH=0
+    STATE="$STATE/versions/$VERSION"
+    export FONTCONFIG_FILE="${FONTCONFIG_FILE:-$PREFIX/.sketchup-linux/fonts.conf}"
+    if [[ ! -r $FONTCONFIG_FILE ]]; then unset FONTCONFIG_FILE; fi
+else
+    [[ ! -e $PREFIX && ! -L $PREFIX ]] || die "prefix already exists; choose a new directory: $PREFIX"
+fi
 BIN_DIR="$(realpath -m -- "$BIN_DIR")"
 APPS_DIR="$(realpath -m -- "$APPS_DIR")"
 MIME_DIR="$(realpath -m -- "$MIME_DIR")"
@@ -156,6 +210,7 @@ for dir in "$BIN_DIR" "$APPS_DIR" "$MIME_DIR"; do
     [[ $dir != *$'\n'* && $dir != *$'\r'* ]] || die "invalid integration directory: $dir"
 done
 integration_paths
+if (( ADD )); then unset 'integration_targets[4]'; fi
 for target in "${integration_targets[@]}"; do
     [[ ! -e $target && ! -L $target ]] || die "shortcut or MIME entry already exists: $target"
 done
@@ -212,12 +267,19 @@ trap 'exit 143' TERM
 # ---------------------------------------------------------------- 1. unpack the suite
 say "Unpacking the official installer"
 python3 -I "$LIB/isx.py" "$EXE" "$BUILD/suite" \
-    'Setup.xml' '.msi' 'SketchUp\' 'VC_redist.x64.exe' 'App-Logo.png' >/dev/null
+    'Setup.xml' '.msi' '.mst' 'SketchUp\' 'VC_redist.x64.exe' 'App-Logo.png' >/dev/null
 MSI="$BUILD/suite/SketchUp/SketchUp $VERSION.msi"
+if (( ADD )) && [[ $VERSION == 2024 ]]; then
+    MSI=$(find "$BUILD/suite" -name "SketchUp 2024.msi" -print -quit)
+fi
 VCREDIST="$(find "$BUILD/suite" -type f -name 'VC_redist.x64.exe' -print -quit)"
-[ -f "$MSI" ] && [ -n "$VCREDIST" ] || die "this does not look like a SketchUp $VERSION installer (set SU_VERSION=YYYY if the file was renamed)"
+[[ -f "$MSI" && ( $ADD == 1 || -n "$VCREDIST" ) ]] || die "this does not look like a SketchUp $VERSION installer (set SU_VERSION=YYYY if the file was renamed)"
 
 # ---------------------------------------------------------------- 2. Wine prefix
+if (( ADD )); then
+    mkdir -p "$STATE"
+    printf '%s\n' "$VERSION" > "$STATE/version"
+else
 say "Creating the Wine prefix in $PREFIX"
 mkdir -p -- "$(dirname -- "$PREFIX")"
 mkdir -- "$PREFIX" || die "could not create a new prefix: $PREFIX"
@@ -228,11 +290,13 @@ printf '%s\n' "$PREFIX" > "$STATE/owner"
 printf '%s\n' "$VERSION" > "$STATE/version"
 w wineboot -i; wineserver -w
 w "$VCREDIST" /quiet /norestart; wineserver -w
+fi
 
 # ---------------------------------------------------------------- 3. uncompressed MSI image
 say "Preparing the MSI (this takes a minute)"
 mkdir -p "$BUILD/cab" "$BUILD/idt/in" "$BUILD/image"
 cp --reflink=auto "$MSI" "$BUILD/image/SketchUp $VERSION.msi"
+if [[ $VERSION != 2024 ]]; then
 IMG_MSI="$(winpath "$BUILD/image/SketchUp $VERSION.msi")"
 (cd "$BUILD/cab" && w msidb -d "$IMG_MSI" -x Data1.cab) || die "could not read Data1.cab from the MSI"
 (cd "$BUILD/cab" && w msidb -d "$IMG_MSI" -x Data11.cab) || die "could not read Data11.cab from the MSI"
@@ -240,9 +304,10 @@ IMG_MSI="$(winpath "$BUILD/image/SketchUp $VERSION.msi")"
 w msidb -d "$IMG_MSI" -f "$(winpath "$BUILD/idt/in")" -e Media File Directory Component
 python3 -I "$LIB/admin_image.py" "$BUILD/idt/in" "$BUILD/files" "$BUILD/image" >/dev/null
 w msidb -d "$IMG_MSI" -f "$(winpath "$BUILD/idt/in/out")" -i File.idt Media.idt
+fi
 if [ -n "$lcid" ]; then
-    if [ -f "$BUILD/suite/SketchUp/$lcid.mst" ]; then
-        cp -- "$BUILD/suite/SketchUp/$lcid.mst" "$BUILD/image/"
+    if [ -f "${MSI%/*}/$lcid.mst" ]; then
+        cp -- "${MSI%/*}/$lcid.mst" "$BUILD/image/"
     else
         warn "missing MSI transform for $LANG_PACK"
     fi
@@ -267,7 +332,9 @@ say "Installing SketchUp $VERSION and LayOut $VERSION"
 props="INSTALLDIR=\"$APPDIR\""
 [ -n "$lcid" ] && [ -f "$BUILD/image/$lcid.mst" ] && props="$props TRANSFORMS=$lcid.mst"
 run_msi "$BUILD/image" "SketchUp $VERSION.msi" "$props" || die "msiexec failed for SketchUp $VERSION.msi (exit $?)"
-[ -f "$PREFIX/$APPDIR_UNIX/SketchUp/SketchUp.exe" ] && [ -f "$PREFIX/$APPDIR_UNIX/LayOut/LayOut.exe" ] ||
+sketchup_exe=SketchUp/SketchUp.exe
+if [[ -f "$PREFIX/$APPDIR_UNIX/SketchUp.exe" ]]; then sketchup_exe=SketchUp.exe; fi
+[ -f "$PREFIX/$APPDIR_UNIX/$sketchup_exe" ] && [ -f "$PREFIX/$APPDIR_UNIX/LayOut/LayOut.exe" ] ||
     die "MSI did not install both SketchUp.exe and LayOut.exe"
 
 fetch() {  # fetch FOLDER_NAME -> prints the local path of the verified download
@@ -300,6 +367,10 @@ if [ "$STUDIO" = 1 ]; then
 fi
 
 # ---------------------------------------------------------------- 5. tuning
+if (( ADD )); then
+    source "$LIB/add-version.sh"
+    exit 0
+fi
 say "Applying graphics and font settings"
 dxvk_dlls=(d3d9 d3d10core d3d11 dxgi)
 has_dxvk() {
@@ -345,6 +416,22 @@ if [ "$DXVK" = 1 ]; then
     fi
     [ "$dxvk_ok" = 1 ] || warn "DXVK unavailable; using WineD3D"
 fi
+if [ -n "$VKD3D_ROOT" ]; then
+    [ "$dxvk_ok" = 1 ] || die "vkd3d-proton requires DXVK's DXGI"
+    for dll in d3d12 d3d12core; do
+        dest="$PREFIX/$APPDIR_UNIX/SketchUp/$dll.dll"
+        [[ ! -e $dest && ! -L $dest ]] || die "refusing to replace $dest"
+        cp -- "$VKD3D_ROOT/vkd3d-proton/x86_64-windows/$dll.dll" "$dest"
+    done
+    if [ "$VERSION" = 2027 ]; then
+        for dll in dxgi d3d11; do
+            dest="$PREFIX/$APPDIR_UNIX/SketchUp/$dll.dll"
+            [[ ! -e $dest && ! -L $dest ]] || die "refusing to replace $dest"
+            cp -- "$SU_DXVK_DIR/x86_64-windows/$dll.dll" "$dest"
+        done
+    fi
+    touch "$STATE/vkd3d"
+fi
 {
     printf 'Windows Registry Editor Version 5.00\r\n\r\n'
     printf '[HKEY_CURRENT_USER\\Software\\Wine\\DllOverrides]\r\n'
@@ -355,17 +442,46 @@ fi
     for dll in concrt140 msvcp140 msvcp140_1 msvcp140_2 msvcp140_atomic_wait msvcp140_codecvt_ids vcomp140 vcruntime140 vcruntime140_1; do
         printf '"*%s"="native,builtin"\r\n' "$dll"
     done
-    # Smooth (subpixel) font rendering instead of Wine's default grayscale/none.
+    # Grayscale smoothing keeps small GDI text legible on composited displays.
     printf '\r\n[HKEY_CURRENT_USER\\Control Panel\\Desktop]\r\n'
-    printf '"FontSmoothing"="2"\r\n"FontSmoothingType"=dword:00000002\r\n"FontSmoothingGamma"=dword:00000578\r\n"FontSmoothingOrientation"=dword:00000001\r\n'
+    printf '"FontSmoothing"="2"\r\n"FontSmoothingType"=dword:00000001\r\n'
+    # Wine draws its own captions when the compositor does not provide them.
+    printf '\r\n[HKEY_CURRENT_USER\\Control Panel\\Colors]\r\n'
+    printf '"ActiveTitle"="38 45 56"\r\n"GradientActiveTitle"="38 45 56"\r\n"TitleText"="255 255 255"\r\n'
+    printf '"InactiveTitle"="65 73 86"\r\n"GradientInactiveTitle"="65 73 86"\r\n"InactiveTitleText"="234 237 241"\r\n'
     # Prefer GLX over Wine's X11 EGL backend: fixes NVIDIA/hybrid rendering and blank CEF dialogs.
     printf '\r\n[HKEY_CURRENT_USER\\Software\\Wine\\X11 Driver]\r\n'
     printf '"UseEGL"="N"\r\n'
+    # Delegate title bars to the compositor, including on Hyprland.
+    printf '"Decorated"="Y"\r\n'
     # Ruby's win32/resolv.rb (loaded by net/http) opens this key; Wine does not create it,
     # so any extension that requires net/http fails to load without it.
     printf '\r\n[HKEY_LOCAL_MACHINE\\System\\CurrentControlSet\\Services\\Tcpip\\Parameters\\Interfaces]\r\n'
 } > "$BUILD/tuning.reg"
 w regedit /S "$(winpath "$BUILD/tuning.reg")"; wineserver -w
+
+# SketchUp 2027 loads its bundled URI before RubyGems records it as active.
+# Avoid repeated load-path scans without modifying SketchUp or other plugins.
+if [ "$VERSION" = 2027 ] && [ "${SU_ACTIVATE_URI:-1}" != 0 ]; then
+    roaming="$PREFIX/drive_c/users/$(id -un)/AppData/Roaming"
+    plugins="$roaming/SketchUp/SketchUp $VERSION/SketchUp/Plugins"
+    if [[ -d $roaming && $(realpath -m -- "$plugins") == "$PREFIX"/drive_c/users/* ]]; then
+        mkdir -p -- "$plugins"
+        if [[ ! -e $plugins/sketchup_linux_uri.rb && ! -L $plugins/sketchup_linux_uri.rb ]]; then
+            cp -- "$LIB/sketchup_linux_uri.rb" "$plugins/"
+        fi
+    else
+        warn "No local Wine roaming profile found; skipping the Ruby URI startup helper"
+    fi
+fi
+
+if [ "$VERSION" = 2027 ]; then
+    say "Installing the SketchUp 2027 profile"
+    profile_args=(--fresh)
+    if [ "$DARK_MODE" = 0 ]; then profile_args+=(--no-dark-mode); fi
+    USER="$(id -un)" python3 -I "$LIB/profile2027.py" "$PREFIX" "$STATE/profile-backup" "${profile_args[@]}"
+    cp -- "$LIB/sketchup2027-env.sh" "$STATE/"
+fi
 
 # ---------------------------------------------------------------- 5b. LayOut 64-bit msftedit.dll
 # LayOutRTF.dll loads msftedit.dll (RichEdit 4.1). Wine's builtin forwards to riched20.dll,
@@ -447,79 +563,7 @@ mkdir -p "$BIN_DIR" "$APPS_DIR" "$MIME_DIR/packages" "$PREFIX/icons"
 cp "$BUILD/suite/SU-App-Logo.png" "$PREFIX/icons/sketchup.png" 2>/dev/null || true
 cp "$BUILD/suite/LO-App-Logo.png" "$PREFIX/icons/layout.png" 2>/dev/null || true
 
-make_launcher() {  # make_launcher NAME EXE_RELATIVE [IS_LAYOUT]
-    local out="$STATE/$1" is_layout="${3:-0}"
-    {
-        printf '#!/usr/bin/env bash\nexport WINEPREFIX=%q\nexe=%q\nstate_dir=%q\nis_layout=%q\n' \
-            "$PREFIX" "$PREFIX/$APPDIR_UNIX/$2" "$STATE" "$is_layout"
-        cat <<'EOF'
-# generated by sketchup-linux. Settings (environment variables):
-#   SU_GPU=auto|nvidia|default   which GPU renders (auto: NVIDIA when it is the second GPU)
-#   SU_RENDERER=native|zink      zink runs the OpenGL viewport on top of Vulkan (Mesa)
-#   SU_DXVK=0                    use WineD3D for this launch
-#   SU_WINE_OVERLAY=0            bypass the private CEF user32.dll Wine overlay
-#   QSG_RHI_BACKEND=opengl       Qt Quick renderer (opengl avoids black Extension Manager on NVIDIA)
-export WINEARCH=win64 WINEDEBUG="${WINEDEBUG:--all}"
-export QSG_RHI_BACKEND="${QSG_RHI_BACKEND:-opengl}"
-
-# Activate private Wine overlay (patched user32.dll for CEF) if it matches the installed Wine version.
-wine_overlay="$state_dir/wine"
-if [ "${SU_WINE_OVERLAY:-1}" != 0 ] && [ -x "$wine_overlay/bin/wine" ] && [ -f "$wine_overlay/version" ]; then
-    sys_wine_ver="$(wine --version 2>/dev/null || true)"
-    ov_wine_ver="$(cat -- "$wine_overlay/version")"
-    if [ -n "$sys_wine_ver" ] && [ "$sys_wine_ver" = "$ov_wine_ver" ]; then
-        export PATH="$wine_overlay/bin:$PATH"
-        export WINE_HIDE_DESKTOP_DC_WINDOW=1
-        # Only read by the overlay's patched ntdll.so: reuse mountmgr volume replies for 2 s.
-        export WINE_MOUNTMGR_CACHE=1
-    else
-        printf 'sketchup-linux: system Wine changed (%s -> %s); skipping CEF user32 overlay. Refresh with lib/build_wine_user32.sh %q\n' \
-            "$ov_wine_ver" "$sys_wine_ver" "$wine_overlay" >&2
-    fi
-fi
-
-export WINEDLLOVERRIDES="mscoree,mshtml=;winemenubuilder.exe=d"
-if [ "$is_layout" = 1 ] && [ -f "$(dirname -- "$exe")/msftedit.dll" ]; then
-    # Wine's builtin riched20 registers RichEdit50W before msftedit.dll loads, causing
-    # native msftedit.dll DllMain to fail unless riched20 is disabled for LayOut.
-    WINEDLLOVERRIDES="msftedit=n,b;riched20=d;$WINEDLLOVERRIDES"
-fi
-if [ "${SU_DXVK:-1}" = 0 ]; then
-    WINEDLLOVERRIDES+=";d3d9,d3d10core,d3d11,dxgi=b"
-fi
-gpu="${SU_GPU:-auto}"
-if [ "$gpu" = auto ]; then
-    gpu=default
-    shopt -s nullglob
-    cards=(/sys/class/drm/card[0-9] /sys/class/drm/card[0-9][0-9])
-    if [ -e /proc/driver/nvidia/version ] && [ "${#cards[@]}" -gt 1 ]; then gpu=nvidia; fi
-fi
-if [ "${SU_RENDERER:-native}" = zink ]; then
-    export __GLX_VENDOR_LIBRARY_NAME=mesa MESA_LOADER_DRIVER_OVERRIDE=zink
-    [ "$gpu" = nvidia ] && export VK_LOADER_DRIVERS_SELECT='nvidia*' __VK_LAYER_NV_optimus=NVIDIA_only
-elif [ "$gpu" = nvidia ]; then
-    export __NV_PRIME_RENDER_OFFLOAD=1 __GLX_VENDOR_LIBRARY_NAME=nvidia __VK_LAYER_NV_optimus=NVIDIA_only
-fi
-export __GL_THREADED_OPTIMIZATIONS=1 __GL_SHADER_DISK_CACHE=1 __GL_SHADER_DISK_CACHE_SKIP_CLEANUP=1
-args=()
-for a in "$@"; do
-    if [ -e "$a" ]; then
-        path=$(realpath -- "$a") && path=$(winepath -w "$path") && [ -n "$path" ] || {
-            printf 'Cannot convert file path for Wine: %s\n' "$a" >&2
-            exit 1
-        }
-        args+=("$path")
-    else
-        args+=("$a")
-    fi
-done
-exec wine "$exe" "${args[@]}"
-EOF
-    } > "$out"
-    chmod +x "$out"
-}
-make_launcher "sketchup$VERSION" 'SketchUp/SketchUp.exe' 0
-make_launcher "layout$VERSION" 'LayOut/LayOut.exe' 1
+source "$LIB/make-launchers.sh"
 
 cat > "$STATE/sketchup-linux.xml" <<'EOF'
 <?xml version="1.0" encoding="UTF-8"?>
@@ -534,49 +578,7 @@ cat > "$STATE/sketchup-linux.xml" <<'EOF'
   </mime-type>
 </mime-info>
 EOF
-desktop_string() {
-    printf '%s' "${1//\\/\\\\}"
-}
-
-desktop_exec_arg() {
-    local arg="$1" backtick=$'\x60'
-    arg="${arg//\\/\\\\}"
-    arg="${arg//\"/\\\"}"
-    arg="${arg//\$/\\\$}"
-    arg="${arg//"$backtick"/\\$backtick}"
-    arg="${arg//%/%%}"
-    desktop_string "\"$arg\""
-}
-
-desktop() {  # desktop ID NAME COMMENT ICON MIME [WITH_RECOVERY]
-    local with_recovery="${6:-0}"
-    {
-        cat <<EOF
-[Desktop Entry]
-Type=Application
-Name=$2
-Comment=$3
-Exec=$(desktop_exec_arg "$BIN_DIR/$1") %F
-Icon=$(desktop_string "$PREFIX/icons/$4.png")
-MimeType=$5;
-Categories=Graphics;3DGraphics;Engineering;
-PrefersNonDefaultGPU=false
-StartupWMClass=$4.exe
-Terminal=false
-EOF
-        if [ "$with_recovery" = 1 ]; then
-            cat <<EOF
-Actions=recovery;
-
-[Desktop Action recovery]
-Name=Recovery mode (CEF DevTools on port 9222)
-Exec=env SU_CEF_DBG_PORT=9222 $(desktop_exec_arg "$BIN_DIR/$1") %F
-EOF
-        fi
-    } > "$STATE/$1.desktop"
-}
-desktop "sketchup$VERSION" "SketchUp $VERSION" "3D modeling" sketchup application/vnd.sketchup.skp 1
-desktop "layout$VERSION" "LayOut $VERSION" "2D documents from SketchUp models" layout application/x-sketchup-layout 0
+source "$LIB/make-desktop.sh"
 for i in "${!integration_targets[@]}"; do
     ln -sT -- "$STATE/${integration_sources[i]}" "${integration_targets[i]}"
 done

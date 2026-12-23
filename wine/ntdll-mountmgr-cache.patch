@@ -1,6 +1,79 @@
---- a/dlls/ntdll/unix/file.c	2026-12-14 17:08:56.762387709 -0300
-+++ b/dlls/ntdll/unix/file.c	2026-12-14 17:09:04.283450321 -0300
-@@ -2087,6 +2087,87 @@
+--- a/dlls/ntdll/unix/file.c
++++ b/dlls/ntdll/unix/file.c
+@@ -2037,6 +2037,8 @@
+ }
+
+
++static BOOL mountmgr_cache_enabled(void);
++
+ /* Find a DOS device which can act as the root of "path".
+  * Similar to find_drive_root(), but returns -1 instead of crossing volumes. */
+ static int find_dos_device( const char *path )
+@@ -2047,11 +2049,22 @@
+     struct stat st;
+     struct file_identity info[MAX_DOS_DRIVES];
+     dev_t dev_id;
++    /* Only remember the last directory that contained a regular file.
++     * Recheck the parent identity and drive mappings on every hit. */
++    static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
++    static struct file_identity last_dir, last_drives[MAX_DOS_DRIVES];
++    static char last_path[PATH_MAX];
++    static int last_drive;
++    static time_t last_time;
++    int parent = 0;
++    struct stat dir;
++    time_t now = 0;
+
+     if (!get_drives_info( info )) return -1;
+
+     if (stat( path, &st ) < 0) return -1;
+     dev_id = st.st_dev;
++    if (S_ISREG( st.st_mode ) && mountmgr_cache_enabled()) now = time(NULL);
+
+     /* strip off trailing slashes */
+     while (len > 1 && path[len - 1] == '/') len--;
+@@ -2066,6 +2079,21 @@
+         if (!stat( buffer, &st ) && S_ISDIR( st.st_mode ))
+         {
+             if (st.st_dev != dev_id) break;
++            if (now && !parent && len < sizeof(last_path))
++            {
++                parent = len;
++                dir = st;
++                mutex_lock( &lock );
++                if (now == last_time && is_same_file( &last_dir, &dir ) &&
++                    !strcmp( buffer, last_path ) && !memcmp( info, last_drives, sizeof(info) ))
++                {
++                    drive = last_drive;
++                    mutex_unlock( &lock );
++                    free( buffer );
++                    return drive;
++                }
++                mutex_unlock( &lock );
++            }
+
+             for (drive = 0; drive < MAX_DOS_DRIVES; drive++)
+             {
+@@ -2073,6 +2101,18 @@
+                 {
+                     TRACE( "%s -> drive %c:, root=%s, name=%s\n",
+                            debugstr_a(path), 'A' + drive, debugstr_a(buffer), debugstr_a(path + len));
++                    if (parent)
++                    {
++                        mutex_lock( &lock );
++                        last_time = now;
++                        last_dir.dev = dir.st_dev;
++                        last_dir.ino = dir.st_ino;
++                        last_drive = drive;
++                        memcpy( last_path, path, parent );
++                        last_path[parent] = 0;
++                        memcpy( last_drives, info, sizeof(info) );
++                        mutex_unlock( &lock );
++                    }
+                     free( buffer );
+                     return drive;
+                 }
+@@ -2087,14 +2127,100 @@
      return -1;
  }
  
@@ -15,6 +88,7 @@
 +{
 +    ULONGLONG time;
 +    ULONG size;
++    NTSTATUS status;
 +    char letter;
 +    ULONGLONG unix_dev;
 +    ULONGLONG data[MOUNTMGR_CACHE_DATA / sizeof(ULONGLONG)];
@@ -37,7 +111,7 @@
 +    return (ULONGLONG)ts.tv_sec * 1000000000ULL + ts.tv_nsec;
 +}
 +
-+static BOOL mountmgr_cache_get( char letter, ULONGLONG unix_dev, void *out, ULONG size )
++static BOOL mountmgr_cache_get( char letter, ULONGLONG unix_dev, void *out, ULONG size, NTSTATUS *status )
 +{
 +    ULONGLONG now = mountmgr_cache_now();
 +    BOOL found = FALSE;
@@ -50,7 +124,8 @@
 +        if (!entry->time || entry->letter != letter || entry->unix_dev != unix_dev) continue;
 +        if (now - entry->time <= MOUNTMGR_CACHE_TTL_NS && entry->size >= size)
 +        {
-+            memcpy( out, entry->data, size );
++            *status = entry->status;
++            if (!*status) memcpy( out, entry->data, size );
 +            found = TRUE;
 +        }
 +        break;
@@ -59,7 +134,7 @@
 +    return found;
 +}
 +
-+static void mountmgr_cache_put( char letter, ULONGLONG unix_dev, const void *data, ULONG size )
++static void mountmgr_cache_put( char letter, ULONGLONG unix_dev, const void *data, ULONG size, NTSTATUS status )
 +{
 +    struct mountmgr_cache_entry *entry = NULL;
 +    unsigned int i;
@@ -73,7 +148,8 @@
 +    entry->letter = letter;
 +    entry->unix_dev = unix_dev;
 +    entry->size = size;
-+    memcpy( entry->data, data, size );
++    entry->status = status;
++    if (!status) memcpy( entry->data, data, size );
 +    entry->time = mountmgr_cache_now();
 +    mutex_unlock( &mountmgr_cache_mutex );
 +}
@@ -88,36 +164,41 @@
  static NTSTATUS get_mountmgr_fs_info( HANDLE handle, int fd, struct mountmgr_unix_drive *drive, ULONG size )
  {
      OBJECT_ATTRIBUTES attr;
-@@ -2095,6 +2176,8 @@
+     UNICODE_STRING string;
+     char *unix_name;
      HANDLE mountmgr;
-     unsigned int status;
+-    unsigned int status;
++    NTSTATUS status;
      int letter = -1;
 +    char key_letter;
 +    ULONGLONG key_dev;
  
      if (!server_get_unix_name( handle, &unix_name ))
      {
-@@ -2112,6 +2195,11 @@
+@@ -2112,6 +2238,11 @@
      else
          drive->letter = 'a' + letter;
  
 +    key_letter = drive->letter;
 +    key_dev = drive->unix_dev;
-+    if (mountmgr_cache_enabled() && mountmgr_cache_get( key_letter, key_dev, drive, size ))
-+        return STATUS_SUCCESS;
++    if (mountmgr_cache_enabled() && mountmgr_cache_get( key_letter, key_dev, drive, size, &status ))
++        return status;
 +
      init_unicode_string( &string, MOUNTMGR_DEVICE_NAME );
      InitializeObjectAttributes( &attr, &string, 0, NULL, NULL );
      status = server_open_file_object( &mountmgr, GENERIC_READ | SYNCHRONIZE, &attr,
-@@ -2122,6 +2210,7 @@
+@@ -2122,6 +2253,10 @@
      NtClose( mountmgr );
      if (status == STATUS_BUFFER_OVERFLOW) status = STATUS_SUCCESS;
      else if (status) WARN("failed to retrieve filesystem type from mountmgr, status %#x\n", status);
-+    if (!status && mountmgr_cache_enabled()) mountmgr_cache_put( key_letter, key_dev, drive, size );
++    /* An unmapped device can cause one failed ioctl per file on overlayfs.
++     * Reuse only this specific miss, never a transient I/O or access error. */
++    if ((!status || (status == STATUS_NO_SUCH_DEVICE && !key_letter && key_dev)) && mountmgr_cache_enabled())
++        mountmgr_cache_put( key_letter, key_dev, drive, size, status );
      return status;
  }
  
-@@ -7545,6 +7634,7 @@
+@@ -7545,6 +7680,7 @@
      {
      case FileFsLabelInformation:
          status = set_volume_label( handle, info );

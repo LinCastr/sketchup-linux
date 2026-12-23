@@ -7,3 +7,9 @@ SketchUp-*.exe
 AGENTS.md
 PROJETO.md
 RESUMO.md
+
+# Private plugin tooling, kept local
+lib/dock2027.py
+lib/toolbar2027.json
+lib/install-rbz.py
+dark-mode/ENTREGA_INTEGRACAO.md

@@ -1,0 +1,32 @@
+--- a/dlls/kernelbase/process.c
++++ b/dlls/kernelbase/process.c
+@@ -579,6 +579,29 @@
+     info->hThread = info->hProcess = 0;
+     info->dwProcessId = info->dwThreadId = 0;
+ 
++    /* SketchUp's embedded Chromium repeatedly starts an unusable GL process
++     * before falling back to software. Request that fallback on the first
++     * launch of the GPU helper only. Leave the viewport and other apps alone. */
++    if ((p = wcsrchr( app_name, '\\' )) && !wcsicmp( p + 1, L"sketchup_webhelper.exe" ) &&
++        wcsstr( tidy_cmdline, L" --type=gpu-process " ) &&
++        wcsstr( tidy_cmdline, L" --use-angle=gl " ) &&
++        !wcsstr( tidy_cmdline, L" --use-gl=" ) &&
++        GetEnvironmentVariableW( L"WINE_SKETCHUP_CEF_SOFTWARE", NULL, 0 ))
++    {
++        static const WCHAR option[] = L" --use-gl=disabled";
++        SIZE_T len = wcslen( tidy_cmdline );
++        WCHAR *tmp;
++
++        if (len + ARRAY_SIZE(option) <= 32767 &&
++            (tmp = HeapAlloc( GetProcessHeap(), 0, (len + ARRAY_SIZE(option)) * sizeof(WCHAR) )))
++        {
++            memcpy( tmp, tidy_cmdline, len * sizeof(WCHAR) );
++            memcpy( tmp + len, option, sizeof(option) );
++            if (tidy_cmdline != cmd_line) HeapFree( GetProcessHeap(), 0, tidy_cmdline );
++            tidy_cmdline = tmp;
++        }
++    }
++
+     if (!(params = create_process_params( app_name, tidy_cmdline, cur_dir, env, flags, startup_info )))
+     {
+         status = STATUS_NO_MEMORY;

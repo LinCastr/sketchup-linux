@@ -1,19 +1,49 @@
 # sketchup-linux
 
-Install **SketchUp 2026 or newer** (SketchUp + LayOut) on Linux with Wine, from the official
-Windows installer you download from Trimble. Nothing from Trimble is bundled here:
-the script only unpacks the installer you provide.
+Install **SketchUp 2027** (SketchUp + LayOut) on Linux with Wine, from the official Windows
+installer you download from Trimble. Nothing from Trimble is bundled here: the scripts only
+unpack the installer you provide. This is an unofficial, experimental project and Trimble
+does not support SketchUp on Linux.
+
+> **Only SketchUp 2027 has been tested for real use** (tested build: 27.0.300.211, on
+> CachyOS with Wine 11.23). The 2024, 2025 and 2026 options can install those versions, but
+> modeling in them has not been verified, and 2026.2 closes when a model opens.
+
+## Install
+
+1. Download the SketchUp 2027 Windows installer from
+   [sketchup.com/download](https://www.sketchup.com/download) (Trimble login required)
+   and leave it in your Downloads folder.
+2. Run:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/LinCastr/sketchup-linux/main/get.sh | bash
+```
+
+`get.sh` installs missing packages with `pacman`, `apt`, `dnf` or `zypper` (it asks for your
+sudo password), downloads this repository to `~/.local/share/sketchup-linux/src` and runs
+`install.sh` with the newest `SketchUp-*.exe` found in Downloads. To pass a path or options:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/LinCastr/sketchup-linux/main/get.sh | bash -s -- ~/Downloads/SketchUp-2027-0-300-211.exe --lang de
+```
+
+Only Arch-based CachyOS has been tested; the package names for the other distributions have
+not. To run from a clone instead:
 
 ```bash
 ./install.sh ~/Downloads/SketchUp-2027-0-300-211.exe
 ```
 
-The version (`2027` here) comes from the installer's file name. If you renamed the
-file, set it yourself: `SU_VERSION=2027 ./install.sh setup.exe`.
+The version (`2027` here) comes from the installer's file name. If you renamed the file,
+set it yourself: `SU_VERSION=2027 ./install.sh setup.exe`.
 
-Open SketchUp or LayOut from the app menu, or run `~/.local/bin/sketchup2027`
-or `~/.local/bin/layout2027` (the number is the SketchUp version). The menu entries register support for `.skp` and
-`.layout` files so the desktop can offer these apps under **Open With**.
+Open SketchUp or LayOut from the app menu, or run `~/.local/bin/sketchup2027` or
+`~/.local/bin/layout2027`. The menu entries register `.skp` and `.layout` files.
+
+The first install downloads about 1 GB besides Trimble's installer, mostly the Windows 7
+SP1 archive from Microsoft that contains LayOut's `msftedit.dll`. Using that file is subject
+to Microsoft's license terms; `--no-layout-fix` skips it.
 
 ## What it does
 
@@ -25,18 +55,27 @@ or `~/.local/bin/layout2027` (the number is the SketchUp version). The menu entr
 4. Fetches optional language and Studio packages over HTTPS and checks each download
    against the checksum in the official installer's manifest. If an optional package
    fails, the script reports it and finishes setting up the base applications.
-5. Installs DXVK (from a local Proton build, or `winetricks dxvk`), enables ClearType
-   font smoothing, sets Wine's X11 driver to GLX (`UseEGL=N`) for NVIDIA/hybrid stability,
+5. Installs DXVK and, for 2027, vkd3d-proton (from a local Proton build, else pinned and
+   checksummed upstream releases), enables grayscale
+   font smoothing and high-contrast Wine captions, sets Wine's X11 driver to GLX (`UseEGL=N`) for NVIDIA/hybrid stability,
    and creates the `Tcpip\Parameters\Interfaces` registry key required by Ruby `net/http`
-   extensions.
+   extensions. For SketchUp 2027 it also installs `sketchup_linux_uri.rb` in the
+   Wine user's Plugins directory. The helper activates the default Ruby `uri`
+   gem only if SketchUp has already loaded the matching bundled version. This
+   avoids repeated RubyGems filesystem probes during catalog loading. Set
+   `SU_ACTIVATE_URI=0` at install time to skip it or at launch to disable it.
 6. Installs a verified 64-bit `msftedit.dll` (RichEdit 4.1) into `LayOut/` and configures
    `msftedit=n,b;riched20=d` only for the LayOut launcher, fixing LayOut's startup crash
    without affecting SketchUp.
-7. Builds a private Wine overlay with a patched `user32.dll` (`wine/user32-windowfromdc.patch`)
-   so SketchUp's Chromium (CEF) web dialogs render with GPU acceleration instead of hitting
-   `WGL_NV_DX_interop2` errors. On upstream (non-Staging) Wine it also rebuilds `ntdll.so` with
-   `wine/ntdll-mountmgr-cache.patch`: file stats stop asking `mountmgr` for the volume serial
-   every time (~220 µs each), which makes Ruby directory scans about 3× faster.
+7. Builds a private Wine overlay with a patched `user32.dll` to avoid ANGLE's
+   `WGL_NV_DX_interop2` requirement. On upstream Wine, a patched `kernelbase.dll`
+   lets SketchUp's Chromium GPU helper start in software mode without repeated EGL
+   initialization failures. The overlay also rebuilds upstream `ntdll.so` with
+   `wine/ntdll-mountmgr-cache.patch`. It reuses the drive lookup for files in the same
+   directory and caches volume replies for two seconds, including missing devices
+   on overlay filesystems. On upstream Wine 11.23, `wine/kernelbase-file-stat.patch`
+   avoids fetching the file name and position when only metadata is needed.
+   File contents, sizes and timestamps are never cached by these patches.
 8. Creates launchers (`QSG_RHI_BACKEND=opengl` for Qt Quick dialogs), menu entries (with
    a CEF DevTools recovery action), icons and file associations.
 
@@ -53,7 +92,10 @@ Why not just run the `.exe` in Wine? Two Wine problems stop it:
 | `--lang CODE` | UI language pack (`pt-br`, `de`, `es`, `fr`, `it`, `ja`, `ko`, `pl`, `ru`, `sv`, `zh-cn`, `zh-tw`, `cs`). Default comes from the locale. `none` skips it. |
 | `--studio` | Also install the Studio add-ons (Scan Essentials, Revit Importer). |
 | `--prefix DIR` | Path to a new Wine prefix. The default is `$XDG_DATA_HOME/sketchupYYYY`, normally `~/.local/share/sketchup2027` for SketchUp 2027. |
+| `--no-dx12` | Do not look for or download vkd3d-proton. SketchUp keeps the classic engine. |
 | `--no-dxvk` | Keep Wine's own D3D. |
+| `--vkd3d DIR` | Use DXVK and vkd3d-proton from this Proton `files/lib/wine` directory. |
+| `--no-dark-mode` | Omit the bundled SketchUp 2027 dark theme and its settings. |
 | `--msftedit PATH` | Copy a local 64-bit Windows `msftedit.dll` for LayOut instead of downloading the Win7 SP1 archive. |
 | `--no-layout-fix` | Skip installing native 64-bit `msftedit.dll` for LayOut. |
 | `--no-cef-patch` | Skip building the private Wine `user32.dll` overlay for CEF web panels. |
@@ -65,12 +107,104 @@ another installation, use distinct values for `SU_BIN_DIR` and `XDG_DATA_HOME` a
 select a new `--prefix`. If installation fails after creating the prefix, consult
 the logs and then uninstall that test prefix before retrying with the same path.
 
+## Side-by-side installation (2024 through 2027, untested apart from 2027)
+
+This is for extension developers. Use the four official Windows installers listed in [the checksum file](lib/installers.sha256).
+The digests identify the exact local builds tested here. Verify the source independently.
+Use a new prefix and unused shortcut directories. A graphical Wine session is required.
+The matrix script verifies all four files before installing 2027, then adds 2026, 2025
+and 2024 with the existing Visual C++ runtime. It leaves the 2027 file associations in place.
+
+```bash
+SU_BIN_DIR="$HOME/.local/share/su-matrix/bin" XDG_DATA_HOME="$HOME/.local/share/su-matrix/integration" \\
+  ./install-matrix.sh "$HOME/.local/share/su-matrix/prefix" "$PWD" \\
+  --lang pt-br --vkd3d "$PROTON/files/lib/wine"
+```
+
+The matrix requires DX12. Specify a Proton Wine directory with `--vkd3d` or
+install exactly one compatible system Proton tree under
+`/usr/share/steam/compatibilitytools.d`. The older versions reuse the local
+DXVK and vkd3d-proton libraries from 2027. Each gets its own DLLs next to
+SketchUp.exe, native Wine overrides, and the new graphics engine with 4× MSAA.
+This also applies to `--add-version` on a managed 2027 DX12 installation.
+Other setup options configure 2027. Older versions use English resources.
+
+For existing side-by-side installs created before this change, close Wine,
+back up the prefix and run this once per additional year (2024–2026).
+Append `--restore` to undo that year's changes. The helper preserves unrelated
+preferences and refuses to overwrite different DLLs. The per-year backup is
+`.sketchup-linux/versions/YYYY/dx12-backup.json`.
+
+```bash
+python3 -I lib/version_dx12.py "$PREFIX" 2024
+```
+
+Check the launch log for `Graphics API: DX12` and `New Graphics Engine`.
+A sign-in or trial restriction can appear after graphics initialization.
+
+No account, login or license is transferred. Each version can require a separate
+activation. See [Managing Activations](https://help.sketchup.com/en/admin/deauthorizing-devices).
+
+For an existing managed 2027 installation, close all Wine processes for that prefix,
+back up its entire directory and shortcuts, and add one year at a time.
+
+```bash
+./install.sh --add-version --prefix "$PREFIX" --lang none SketchUp-2024-0-594-241.exe
+```
+
+The new launchers are next to `sketchup2027`. Each added year has logs under
+`.sketchup-linux/versions/YYYY`. Run one version at a time. Shared prefixes block
+`--uninstall` because removing one year would otherwise delete all four. Restore
+the backup as a unit, preserving more recent models separately. The installer
+does not roll back a failed MSI automatically. Verification of installation
+alone does not establish modeling, plugin or licensing compatibility.
+
+
+## SketchUp 2027 profile
+
+The default theme is dark; see [dark-mode/](dark-mode/README.md), a fork of
+[jakubix30/sketchup-dark-mode](https://github.com/jakubix30/sketchup-dark-mode) (MIT).
+The profile sets 96 DPI, large icons, four scroll lines and an Open Sans SemiBold
+substitution. On systems with `/usr/share/fonts/TTF/OpenSans-SemiBold.ttf`, the launcher
+uses a private Fontconfig list that excludes condensed Open Sans faces. The installer
+needs a graphical session.
+
+Both 2027 launchers resolve their prefix from the launcher file, including
+when opened through a symlink. The Wine overlay is private to the installation.
+The normal SketchUp launcher enables the mount manager cache with a matching
+patched Wine build.
+
+For SketchUp 2027 with Brazilian Portuguese resources and a Brazilian
+`LANG`, the launcher selects `pt_BR.UTF-8` when an automation environment
+forces the C or POSIX locale and the Brazilian locale is installed.
+Use `SU_KEEP_LOCALE=1` to preserve the inherited locale. Wine can update
+the shared prefix's regional settings at startup. This affects native
+measurement parsing. Extensions can parse their own text fields differently.
+
+Set `SU_QUICK_REOPEN=0` to skip the 60-second Wine server keepalive,
+`SU_FAST_HOME=0` to disable the NVIDIA startup filter, or `SU_FAST_RUBY=0`
+to skip default gem activation on direct model launches. With `--no-dx12`,
+setup leaves renderer selection to SketchUp. To remove a test installation,
+use `--uninstall` with the same prefix and version after saving any new files.
+
 ## Graphics
 
 - The classic viewport uses **OpenGL**. The new SketchUp engine uses **DirectX 12**
   on Windows. [SketchUp graphics requirements](https://help.sketchup.com/en/sketchup/system-requirements)
-- The web panels (welcome screen, sign-in, 3D Warehouse, Extension Warehouse) run on
-  Chromium (CEF) with Direct3D 11. DXVK turns that into **Vulkan**.
+- [vkd3d-proton](https://github.com/HansKristian-Work/vkd3d-proton)
+  translates Direct3D 12 to Vulkan using DXVK's DXGI. Select **New Graphics Engine**
+  in **Window → Preferences → Graphics**, restart SketchUp and check **Graphics Engine
+  Details** for DX12 and the GPU name. To revert, select **Classic Graphics Engine**
+  and restart. The matrix installer explicitly selects the new engine.
+- For DX12, the launcher requests `IMMEDIATE` presentation to reduce camera lag.
+  This can cause tearing or increase power use. Run `SU_VSYNC=1 sketchup2027`
+  to restore the default presentation behavior. An explicit
+  `VKD3D_SWAPCHAIN_PRESENT_MODE` takes precedence.
+- The software fallback applies only to the SketchUp Chromium GPU helper. The
+  modeling viewport keeps its selected GPU. Use `SU_CEF_SOFTWARE=0 sketchup2027`
+  to compare Chromium's default behavior, especially for WebGL extensions.
+- The window manager controls title bars (`Decorated=Y`). On Hyprland, use the
+  compositor's window shortcuts to move or close a borderless plugin dialog.
 - `SU_DXVK=0 sketchup2027` uses WineD3D for one launch. Use it to check whether
   an interface issue depends on DXVK, including in a software-only headless session.
 - `SU_RENDERER=zink sketchup2027` also runs the classic OpenGL viewport on Vulkan, through
@@ -81,18 +215,17 @@ the logs and then uninstall that test prefix before retrying with the same path.
   windows (such as Extension Manager) on NVIDIA.
 - **After upgrading system Wine:** the launcher detects a version mismatch in
   `$PREFIX/.sketchup-linux/wine/version` and falls back to system Wine with a warning.
-  Refresh the private `user32.dll` overlay for the new Wine version with:
+  Refresh the private Wine overlay for the new version with:
   ```bash
   ./lib/build_wine_user32.sh ~/.local/share/sketchup2027/.sketchup-linux/wine
   ```
 
 ## Requirements
 
-`wine` (9 or newer), `python3`, `cabextract`, `flock` (util-linux), and `curl` / `sha256sum`
-for optional language packs, Studio add-ons, and the LayOut `msftedit.dll` fix. Optionally
-`winetricks` (used when no local DXVK copy is found) and `x86_64-w64-mingw32-gcc`, `make`,
-`patch`, `bison`, `flex`, `tar` (plus `gcc` for `ntdll.so`) to build the optional Wine overlay. The build
-directory needs about 8 GiB free.
+`get.sh` installs these. From a clone you need `wine` (9 or newer), `python3`, `cabextract`,
+`flock` (util-linux), `curl`, `sha256sum`, `tar`, `zstd`, and, for the private Wine overlay,
+`x86_64-w64-mingw32-gcc`, `gcc`, `make`, `patch`, `bison`, `flex` and `xz`. A Vulkan driver is
+required for DX12. About 8 GiB free.
 
 ## Status
 
@@ -100,8 +233,10 @@ Tested with Wine 11.23 on CachyOS (Intel UHD and NVIDIA RTX 3050, classic OpenGL
 
 - **SketchUp 2027.0 (27.0.300.211):** installs with the pt-BR package, signs in, and opens
   models cleanly. Verified with Ruby 3.4.9 geometry creation, save/reload, PNG export,
-  accelerated CEF 149 `UI::HtmlDialog` (via `user32-windowfromdc.patch`), and third-party
+  CEF 149 `UI::HtmlDialog`, and third-party
   Ruby extensions using `net/http` (via `Tcpip\Parameters\Interfaces`).
+  The DX12 viewport and software CEF panels were also tested together on the
+  RTX 3050 in a headless labwc session. An initial blank frame can still occur.
 - **LayOut 2027.0:** opens the welcome screen and creates/renders documents (A3 landscape)
   in pt-BR once native 64-bit `msftedit.dll` is placed in `LayOut/` with
   `WINEDLLOVERRIDES="msftedit=n,b;riched20=d"`.

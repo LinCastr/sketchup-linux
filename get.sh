@@ -37,8 +37,8 @@ main() {
     if [[ ${1:-} == *.exe ]]; then exe="$1"; shift; fi
     if [[ " $* " != *" --uninstall "* && -z $exe ]]; then
         dir="$(command -v xdg-user-dir >/dev/null && xdg-user-dir DOWNLOAD || true)"
-        exe="$(ls -t -- "${dir:-$HOME/Downloads}"/SketchUp-20*.exe "$HOME"/Downloads/SketchUp-20*.exe 2>/dev/null | head -n1 || true)"
-        [ -n "$exe" ] || die "download the SketchUp installer from https://www.sketchup.com/download (Trimble login required) into ~/Downloads, then run this again"
+        exe="$(ls -t -- "${dir:-$HOME/Downloads}"/SketchUp-20*.exe "$HOME"/{Downloads,downloads}/SketchUp-20*.exe 2>/dev/null | head -n1 || true)"
+        [ -n "$exe" ] || die "download the SketchUp installer from https://www.sketchup.com/download (Trimble login required) into ~/Downloads or ~/downloads, then run this again"
         say "Using $exe"
     fi
     [ "${SU_SKIP_DEPS:-0}" = 1 ] || install_deps

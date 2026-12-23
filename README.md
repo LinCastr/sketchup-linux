@@ -5,8 +5,10 @@ installer you download from Trimble. Nothing from Trimble is bundled here: the s
 unpack the installer you provide. This is an unofficial, experimental project and Trimble
 does not support SketchUp on Linux.
 
-> **Only SketchUp 2027 has been tested for real use** (tested build: 27.0.300.211, on
-> CachyOS with Wine 11.23). The 2024, 2025 and 2026 options can install those versions, but
+> **Tested only on CachyOS with Hyprland** (Wine 11.23). No other distro or desktop
+> environment has been tested.
+>
+> **Only SketchUp 2027 has been tested for real use** (build 27.0.300.211). The 2024, 2025 and 2026 options can install those versions, but
 > modeling in them has not been verified, and 2026.2 closes when a model opens.
 
 ![SketchUp 2027 with the experimental dark mode on Hyprland](docs/screenshot.png)
@@ -30,8 +32,8 @@ sudo password), downloads this repository to `~/.local/share/sketchup-linux/src`
 curl -fsSL https://raw.githubusercontent.com/LinCastr/sketchup-linux/main/get.sh | bash -s -- ~/Downloads/SketchUp-2027-0-300-211.exe --lang de
 ```
 
-Only Arch-based CachyOS has been tested; the package names for the other distributions have
-not. To run from a clone instead:
+Only CachyOS has been tested. The `apt`, `dnf` and `zypper` paths have never been run.
+To run from a clone instead:
 
 ```bash
 ./install.sh ~/Downloads/SketchUp-2027-0-300-211.exe

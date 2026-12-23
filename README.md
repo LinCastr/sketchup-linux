@@ -246,3 +246,12 @@ Tested with Wine 11.23 on CachyOS (Intel UHD and NVIDIA RTX 3050, classic OpenGL
 
 This project uses Wine to run the Windows installer and apps. Trimble lists Linux
 as an unsupported environment. [SketchUp compatibility](https://help.sketchup.com/en/sketchup-requirements-compatibility-considerations)
+
+## License
+
+Copyright (C) 2026 Valcones47. [GPL-3.0-or-later](LICENSE), with these exceptions:
+
+- `wine/*.patch` modify Wine and keep Wine's license, LGPL-2.1-or-later.
+- `dark-mode/` is a fork under the [MIT license](dark-mode/LICENSE).
+
+None of this covers SketchUp, LayOut or the Microsoft files the installer downloads.

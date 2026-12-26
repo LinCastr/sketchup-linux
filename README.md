@@ -1,3 +1,5 @@
+<img src="docs/icon.svg" width="96" alt="sketchup-linux icon">
+
 # sketchup-linux
 
 Install **SketchUp 2027** (SketchUp + LayOut) on Linux with Wine, from the official Windows
